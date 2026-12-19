@@ -1,10 +1,12 @@
 # Windows performance experiment
 
+For direct Windows executable generation and the newer CPU results, see [NATIVE.md](NATIVE.md). The following describes the earlier Rust and CUDA path.
+
 Use the windows-performance branch on Windows x64. Run windows\run.cmd with Python 3.11, NumPy, Visual Studio 2022 Build Tools with C++, stable MSVC Rust, CUDA 13.4 and an NVIDIA GPU. Use trusted local sources only. The script compiles and loads native DLLs.
 
 ## Scope
 
-bench.py accepts only the score.rt signature shown here with a single expression composed of x, y and wrapping_add, wrapping_sub and wrapping_mul. It maps the function over two fields of eight-word records and sums the results modulo 2^32. It compares normalized polynomial coefficients modulo 2^32 before replacing a matching expression with the square of a sum or difference. It caches subtree results within the process. The simulated edit added three misses and six hits. This checker is separate from AnTT and trusts the parser, code generators and compilers.
+bench.py accepts only the score.rt signature shown here with a single expression composed of x, y and wrapping_add, wrapping_sub and wrapping_mul. It maps the function over two fields of eight-word records and sums the results modulo 2^32. It compares normalized polynomial coefficients modulo 2^32 before replacing a matching expression with a shorter equivalent product. It caches subtree results within the process. The simulated edit added three misses and six hits. This checker is separate from AnTT and trusts the parser, code generators and compilers.
 
 CPU output uses rustc -O with native CPU targeting and wrapping arithmetic. The generated parallel loop partitions disjoint ranges and combines wrapping sums. A ridge regression on log timings selects additional layout, thread and rewrite combinations after eight initial measurements. The reported policy charges conversion once per reuse group. Search time is excluded. GPU output uses CUDA with block reductions and a final atomic add. The GPU timings include a scalar readback. Resident input excludes the upload. Neither GPU timing includes packing.
 

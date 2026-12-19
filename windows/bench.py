@@ -1,56 +1,11 @@
 """Windows experimental Rattle u32 map/sum compiler. Run from this directory."""
-import ast, ctypes as c, functools, re, subprocess, random, statistics, time
+from algebra import check, lower, mask
+import ctypes as c, subprocess, random, statistics, time
 from pathlib import Path
 import numpy as np
 
 build = Path('out')
 build.mkdir(exist_ok=True)
-mask = 2**32-1
-
-# Independent normal form in (Z/2^32 Z)[x,y]. Each key is a monomial.
-@functools.lru_cache(maxsize=4096)
-def check(expression):
-    return normal(ast.parse(expression,mode='eval').body)
-
-def normal(t):
-    if isinstance(t, ast.Name) and t.id in ('x','y'):
-        return {t.id:1}
-    if not (isinstance(t,ast.Call) and isinstance(t.func,ast.Attribute)
-            and len(t.args)==1 and not t.keywords):
-        raise ValueError('expected x, y or a wrapping method')
-    a,b = check(ast.unparse(t.func.value)),check(ast.unparse(t.args[0]))
-    op = t.func.attr
-    if op == 'wrapping_mul':
-        terms = [(''.join(sorted(i+j)),u*v) for i,u in a.items() for j,v in b.items()]
-    elif op in ('wrapping_add','wrapping_sub'):
-        terms = list(a.items())+[(i,v if op=='wrapping_add' else -v) for i,v in b.items()]
-    else:
-        raise ValueError(op)
-    out = {}
-    for k,v in terms:
-        out[k] = (out.get(k,0)+v)&mask
-    return {k:v for k,v in out.items() if v}
-
-def lower(src):
-    m = re.fullmatch(r'\s*pub fn score\s*\(\s*x:\s*u32,\s*y:\s*u32\s*\)\s*->\s*u32\s*\{\s*([xy.a-z_()]+)\s*\}\s*',src)
-    if not m: raise ValueError('unsupported score function')
-    expr=m[1]
-    tree=ast.parse(expr,mode='eval').body
-    poly=check(expr)
-    # Check the selected replacement independently in the same ring.
-    replacement=expr
-    for op in ('add','sub'):
-        term=f'x.wrapping_{op}(y)'
-        candidate=f'{term}.wrapping_mul({term})'
-        if check(candidate)==poly:
-            replacement=candidate
-            break
-    def render(t):
-        if isinstance(t,ast.Name): return t.id
-        op={'wrapping_mul':'*','wrapping_add':'+','wrapping_sub':'-'}[t.func.attr]
-        return '('+render(t.func.value)+op+render(t.args[0])+')'
-    return expr,render(tree),render(ast.parse(replacement,mode='eval').body)
-
 src=Path('score.rt').read_text()
 expr,plain,opt=lower(src)
 print('lowered',opt)
@@ -170,4 +125,3 @@ for count in (1,32,1024):
     print('CPU policy for',count,'uses',choice)
 for upload in (True,False):
     print('GPU upload',upload,'ms',measure(lambda:gpu(packed.ctypes.data,N,upload),ref,15))
-
