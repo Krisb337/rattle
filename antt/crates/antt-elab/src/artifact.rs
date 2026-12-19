@@ -448,6 +448,16 @@ fn build_stamp() -> &'static (String, Option<String>) {
     })
 }
 
+/// Windows PE has no ELF build ID. Hash the executable in the trusted
+/// installation directory. Any lookup or read failure disables cache reuse.
+#[cfg(windows)]
+fn linker_build_id() -> Result<String, String> {
+    let path = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(antt_text::hash::Sha256::digest(&bytes).to_hex().to_string())
+}
+
+#[cfg(not(windows))]
 /// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
 /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
 /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
