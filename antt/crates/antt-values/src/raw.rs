@@ -5,7 +5,9 @@
 //! borrow that is lent to it for a call.
 
 use crate::globals::Globals;
-use crate::limit::{Limit, limit, stack_address};
+use crate::limit::{Limit, limit};
+#[cfg(not(windows))]
+use crate::limit::stack_address;
 use crate::machine::{Machine, Memory};
 use std::cell::Cell;
 use std::ops::Range;
@@ -15,6 +17,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 /// The bytes that the process may map: of address space, or of data if that is less.
+#[cfg(not(windows))]
 pub fn address_space() -> usize {
     let most = [libc::RLIMIT_AS, libc::RLIMIT_DATA].map(|of| {
         let mut limit = libc::rlimit {
@@ -29,11 +32,13 @@ pub fn address_space() -> usize {
 }
 
 /// Whether the process may map less than 64 TiB.
+#[cfg(not(windows))]
 fn is_short() -> bool {
     (address_space() as u64) < 1 << 46
 }
 
 /// One of 2,048 addresses that lie 32 GiB apart. None at 32 bits.
+#[cfg(not(windows))]
 fn roomy(k: usize) -> Option<usize> {
     usize::try_from((1u64 << 45) + ((k as u64 % 2048) << 35)).ok()
 }
@@ -60,6 +65,7 @@ fn reserve<T>(len: usize) -> Option<*mut T> {
 }
 
 /// The same in bytes, at the address `at` and nowhere else, unless that is 0.
+#[cfg(not(windows))]
 fn map(at: usize, bytes: usize) -> Option<*mut u8> {
     let there = if at == 0 { 0 } else { os::THERE };
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | there;
@@ -77,7 +83,7 @@ fn map(at: usize, bytes: usize) -> Option<*mut u8> {
     };
     if p != libc::MAP_FAILED && at != 0 && p != hint {
         // SAFETY: it was made just now, by a system that took the address for a hint.
-        unsafe { libc::munmap(p, bytes) };
+        unsafe { unmap(p, bytes) };
         return None;
     }
     (p != libc::MAP_FAILED).then_some(p.cast())
@@ -151,7 +157,7 @@ impl Words {
         let fits = |k: u32| Some((most >> k, most >> k, map(0, mapped(most >> k))?));
         let short = is_short() && most > FEW;
         let (len, most, base) = (short
-            .then(|| Some((FEW, most, map_few(mapped(FEW))?)))
+            .then(|| Some((FEW, most, map_few(mapped(FEW), mapped(most))?)))
             .flatten())
         .or_else(|| (2 * u32::from(short)..=(most / FEW.min(most)).ilog2()).find_map(fits))
         .unwrap_or_else(|| limit(Limit::Memory));
@@ -279,12 +285,13 @@ impl Words {
 impl Drop for Words {
     fn drop(&mut self) {
         // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.base.cast(), mapped(self.mask() + 1)) };
+        unsafe { unmap(self.base.cast(), mapped(self.mask() + 1)) };
     }
 }
 
 /// An address with much room behind it, at which so many bytes are mapped, if address space is not free.
-fn map_few(bytes: usize) -> Option<*mut u8> {
+#[cfg(not(windows))]
+fn map_few(bytes: usize, _: usize) -> Option<*mut u8> {
     let first = (stack_address() >> 20) * 61;
     let few = |k: usize| map(roomy(first + k)?, bytes);
     is_short().then(|| (0..2048).find_map(few))?
@@ -304,7 +311,7 @@ impl Cells {
     /// All at once where address space is free; else a few, and more on need.
     pub fn new(few: usize, most: usize) -> Option<Cells> {
         assert!(few.is_power_of_two() && most.is_power_of_two() && most as u64 <= 1 << 32);
-        let some = map_few(8 * few).map(|base| Cells(base.cast(), few.into(), most));
+        let some = map_few(8 * few, 8 * most).map(|base| Cells(base.cast(), few.into(), most));
         let all = |len| reserve(len).map(|base| Cells(base, len.into(), len));
         some.or_else(|| all(most)).or_else(|| all(few))
     }
@@ -339,6 +346,7 @@ impl<'h> Room<'h> {
 }
 
 /// The whole pages between two addresses.
+#[cfg(not(windows))]
 fn pages(from: usize, to: usize) -> Range<usize> {
     // SAFETY: it reads a number.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
@@ -347,6 +355,7 @@ fn pages(from: usize, to: usize) -> Range<usize> {
 
 /// Whether these pages of the memory to which `among` points were given back. On Linux they then read as zero; elsewhere only if they
 /// were zero before.
+#[cfg(not(windows))]
 fn give_back<T>(among: *const T, pages: Range<usize>) -> bool {
     let (from, how) = (
         among.with_addr(pages.start).cast_mut().cast(),
@@ -357,6 +366,7 @@ fn give_back<T>(among: *const T, pages: Range<usize>) -> bool {
 }
 
 /// Asks for the pages at once, which are about to be written. (An older system refuses, and nothing is lost.)
+#[cfg(not(windows))]
 pub fn commit(words: &[Cell<u64>]) {
     let all = words.as_ptr_range();
     let whole = pages(all.start.addr(), all.end.addr());
@@ -368,6 +378,7 @@ pub fn commit(words: &[Cell<u64>]) {
 }
 
 /// Sets the words to zero, and gives their whole pages back.
+#[cfg(not(windows))]
 pub fn release(words: &[Cell<u64>]) {
     if words.is_empty() {
         return;
@@ -392,7 +403,7 @@ pub fn release(words: &[Cell<u64>]) {
 impl Drop for Cells {
     fn drop(&mut self) {
         // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.0.cast(), self.1.get() * 8) };
+        unsafe { unmap(self.0.cast(), self.1.get() * 8) };
     }
 }
 
@@ -426,7 +437,7 @@ impl<T: Atomic> std::ops::Deref for Table<T> {
 impl<T> Drop for Table<T> {
     fn drop(&mut self) {
         // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.0.cast(), self.1 * size_of::<T>()) };
+        unsafe { unmap(self.0.cast(), self.1 * size_of::<T>()) };
     }
 }
 
@@ -565,3 +576,11 @@ mod tests {
         assert!((0..1 << 14).all(|k| zero(k) == (3..5000).contains(&k)));
     }
 }
+
+#[cfg(windows)]
+fn is_short() -> bool { true }
+
+#[cfg(windows)]
+include!("../../../windows_memory.rs");
+#[cfg(not(windows))]
+use libc::munmap as unmap;

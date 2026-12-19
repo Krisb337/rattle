@@ -1,0 +1,3 @@
+pub fn score(x: u32, y: u32) -> u32 {
+    x.wrapping_mul(x).wrapping_add(x.wrapping_mul(y)).wrapping_add(y.wrapping_mul(x)).wrapping_add(y.wrapping_mul(y))
+}

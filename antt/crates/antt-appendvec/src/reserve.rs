@@ -92,6 +92,7 @@ impl std::error::Error for ReserveError {}
 /// The process's address-space limit (`RLIMIT_AS`, what `ulimit -v` sets), in bytes, if it
 /// has a finite one: what every reservation here counts against. For a caller sizing its
 /// reservations to fit (antt's default arena under a limit).
+#[cfg(not(windows))]
 pub fn address_space_limit() -> Option<usize> {
     let mut rl = libc::rlimit {
         rlim_cur: 0,
@@ -142,6 +143,7 @@ impl Region {
         if len > isize::MAX as usize {
             return Err(ReserveError::TooLarge);
         }
+        #[cfg(not(windows))]
         let access = if MIRI {
             libc::PROT_READ | libc::PROT_WRITE
         } else {
@@ -151,6 +153,7 @@ impl Region {
         // access rights, so touching it before ensure_writable faults (which is the point) —
         // except under Miri, where it is accessible at once (see MIRI). It aliases nothing. The
         // arguments are valid for mmap(2).
+        #[cfg(not(windows))]
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -161,12 +164,18 @@ impl Region {
                 0,
             )
         };
+        #[cfg(not(windows))]
         if p == libc::MAP_FAILED {
             return Err(ReserveError::Refused {
                 bytes: len,
                 errno: errno(),
             });
         }
+        #[cfg(windows)]
+        // SAFETY: reserve an OS-selected region without committing physical pages.
+        let p = unsafe { VirtualAlloc(std::ptr::null_mut(), len, 0x2000, 4) };
+        #[cfg(windows)]
+        if p.is_null() { return Err(ReserveError::Refused { bytes: len, errno: errno() }); }
         let start = NonNull::new(p.cast::<u8>()).expect("mmap returned null without MAP_FAILED");
         Ok(Region {
             start,
@@ -201,6 +210,7 @@ impl Region {
             // page-aligned at both ends (have and want are multiples of CHUNK or equal len, all
             // multiples of the page size), and making our own anonymous pages accessible affects
             // no other memory.
+            #[cfg(not(windows))]
             let r = unsafe {
                 libc::mprotect(
                     self.start.as_ptr().add(have).cast(),
@@ -208,6 +218,9 @@ impl Region {
                     libc::PROT_READ | libc::PROT_WRITE,
                 )
             };
+            #[cfg(windows)]
+            // SAFETY: have..want is page-aligned and contained in this reservation.
+            let r = unsafe { VirtualAlloc(self.start.as_ptr().add(have), want-have, 0x1000, 4).is_null() as i32 };
             if r != 0 {
                 return Err(errno());
             }
@@ -222,11 +235,16 @@ impl Drop for Region {
         // SAFETY: start/len are exactly the mapping reserve made; it is unmapped once, here,
         // when the last owner (the AppendVec, dropped after every Reader and the Writer, which
         // hold Arcs to it) goes.
+        #[cfg(not(windows))]
         let r = unsafe { libc::munmap(self.start.as_ptr().cast(), self.len) };
+        #[cfg(windows)]
+        // SAFETY: last owner of the reservation, at its original base.
+        let r = unsafe { (VirtualFree(self.start.as_ptr(), 0, 0x8000) == 0) as i32 };
         debug_assert_eq!(r, 0, "munmap failed: errno {}", errno());
     }
 }
 
+#[cfg(not(windows))]
 fn page_size() -> usize {
     // SAFETY: sysconf has no preconditions.
     let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -236,3 +254,14 @@ fn page_size() -> usize {
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
+
+#[cfg(windows)]
+#[link(name="kernel32")]
+unsafe extern "system" {
+    fn VirtualAlloc(at: *mut u8, size: usize, flags: u32, protect: u32) -> *mut u8;
+    fn VirtualFree(base: *mut u8, size: usize, flags: u32) -> i32;
+}
+#[cfg(windows)]
+fn page_size() -> usize { 4096 } // Windows x64
+#[cfg(windows)]
+pub fn address_space_limit() -> Option<usize> { None }

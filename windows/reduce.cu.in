@@ -1,0 +1,36 @@
+#include <cuda_runtime.h>
+#include <cstdio>
+using U=unsigned;
+__global__ void reduce(U* d,U n,U* sum){
+    __shared__ U tmp[256];
+    U t=threadIdx.x,s=0;
+    for(U i=blockIdx.x*256+t;i<n;i+=gridDim.x*256){
+        U x=d[i],y=d[n+i];
+        s+=EXPR;
+    }
+    tmp[t]=s;
+    __syncthreads();
+    for(U j=128;j;j/=2){
+        if(t<j) tmp[t]+=tmp[t+j];
+        __syncthreads();
+    }
+    if(!t) atomicAdd(sum,tmp[0]);
+}
+#define CHECK(call) do { auto err=(call); if(err!=cudaSuccess){fprintf(stderr,"%s\n",cudaGetErrorString(err));return -1;} }while(0)
+extern "C" __declspec(dllexport) long long gpu(U* host,U n,bool upload){
+    static U *d=nullptr,*sum=nullptr;
+    static U capacity=0;
+    if(n>capacity){
+        if(d) CHECK(cudaFree(d));
+        CHECK(cudaMalloc(&d,8ull*n));
+        if(!sum) CHECK(cudaMalloc(&sum,4));
+        capacity=n;
+    }
+    if(upload) CHECK(cudaMemcpy(d,host,8ull*n,cudaMemcpyHostToDevice));
+    CHECK(cudaMemset(sum,0,4));
+    reduce<<<1024,256>>>(d,n,sum);
+    CHECK(cudaGetLastError());
+    U value;
+    CHECK(cudaMemcpy(&value,sum,4,cudaMemcpyDeviceToHost));
+    return value;
+}
